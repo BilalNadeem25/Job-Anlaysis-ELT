@@ -1,0 +1,3 @@
+requests            # HTTP client for the API
+python-dotenv       # loads .env into os.environ
+psycopg[binary]     # Postgres driver (psycopg 3, not psycopg2)

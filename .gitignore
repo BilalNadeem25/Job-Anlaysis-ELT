@@ -1,0 +1,18 @@
+# Secrets — never commit
+.env
+*-key.json
+profiles.yml
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# dbt
+target/
+dbt_packages/
+logs/
+
+# Raw API payloads: keep the folder, ignore the contents
+data/*
+!data/.gitkeep
