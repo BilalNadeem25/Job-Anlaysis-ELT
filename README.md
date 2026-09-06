@@ -279,6 +279,111 @@ Corollary: the published port is `${POSTGRES_PORT}` rather than a literal, so a
 port collision with another Postgres is a one-line `.env` change instead of a
 compose-file edit.
 
+## Troubleshooting
+
+Collected while getting the environment running. Every one of these presented a
+symptom that pointed somewhere other than its cause.
+
+### First move: did the server actually see your connection?
+
+```
+docker compose logs postgres --since 2m | grep -i FATAL
+```
+
+A client-side error with **no matching server-side log** means you are not
+talking to the server you think you are. Check this before investigating
+credentials, drivers, or configuration — it collapses most of the cases below to
+a single question.
+
+### Two Docker engines can both publish the same port
+
+Docker Desktop and a native `dockerd` inside WSL are separate engines with
+separate network namespaces. Both can publish host port 5433 without either
+reporting a conflict, and `docker ps` only ever shows the engine the current
+context points at. Connections then land on whichever engine owns the port in
+that namespace — not necessarily the container you just started.
+
+```
+docker context ls                  # which engine is the CLI talking to?
+ps aux | grep dockerd              # is a second engine running?
+sudo ss -ltnp | grep <port>        # who really owns the port?
+sudo ps -o pid,ppid,args -p <pid>  # docker-proxy names its target container IP
+```
+
+`docker-proxy`'s command line is ground truth: it lists both the host port it
+holds and the container it forwards to. This project uses Docker Desktop only;
+the native engine is disabled with `systemctl disable docker docker.socket`.
+
+### Postgres reports a missing role and a wrong password identically
+
+Both produce `FATAL: password authentication failed for user "x"`. This is
+deliberate — distinguishing them would let an attacker enumerate valid usernames.
+
+The consequence is that connecting to the *wrong Postgres* is indistinguishable
+from getting the password wrong on the right one. The server log's `DETAIL:` line
+says which; the client is never told.
+
+### `docker compose exec psql` does not validate passwords
+
+The official image's `pg_hba.conf` trusts loopback inside the container:
+
+```
+host all all 127.0.0.1/32  trust
+host all all ::1/128       trust
+host all all all           scram-sha-256
+```
+
+So `psql` run inside the container connects regardless of the password. It proves
+the server is reachable, not that a credential is correct. To test a credential,
+connect from **outside** the container so the `scram-sha-256` rule applies.
+
+The same trust rule is what lets you reset a forgotten password:
+
+```
+docker compose exec postgres psql -U <user> -d <db> \
+  -c "ALTER USER <user> PASSWORD '<new>';"
+```
+
+### `POSTGRES_PASSWORD` is read only at `initdb`
+
+It is consumed once, when the cluster is created on an empty volume. Editing
+`.env` and restarting the container changes the container's environment and
+nothing else — the cluster keeps the credential it was born with. Either recreate
+the volume or use `ALTER USER`.
+
+The same applies to `POSTGRES_USER` and `POSTGRES_DB`, and to everything in
+`sql/ddl/` mounted at `/docker-entrypoint-initdb.d`.
+
+### Volumes outlive containers, by design
+
+`docker compose down` removes containers and networks but keeps named volumes.
+Only `down -v` deletes the data. A "fresh start" that keeps the old volume
+silently reuses the old cluster — including its credentials and schema.
+
+Verify a cluster was genuinely created fresh:
+
+```
+docker compose logs postgres | grep -i "init process complete"
+```
+
+No match means Postgres reattached to an existing cluster and ignored the
+environment entirely.
+
+### Compose interpolation is not shell interpolation
+
+```
+docker compose config
+```
+
+prints the compose file with every `${VAR}` resolved — the fastest way to
+separate "my compose file is wrong" from "my `.env` is not reaching it".
+
+Note the two parsers differ. Compose's dotenv reader keeps `#` when it directly
+follows a non-space character; `bash` sourcing the same file treats it as a
+comment and truncates the value. A password containing `#` therefore works in
+Docker and silently breaks in dbt, which reads its config from an exported
+environment. Alphanumeric secrets avoid the whole class of problem.
+
 ## Open decisions
 
 Recorded rather than guessed at:
